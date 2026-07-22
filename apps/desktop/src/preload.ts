@@ -27,6 +27,24 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
   return result as Awaited<ReturnType<DesktopBridge["ensureSshEnvironment"]>>;
 }
 
+let pendingOpenWorkspacePath: string | null = null;
+const openWorkspaceListeners = new Set<(path: string) => void>();
+
+ipcRenderer.on(IpcChannels.OPEN_WORKSPACE_CHANNEL, (_event, path: unknown) => {
+  if (typeof path !== "string" || path.length === 0) return;
+  // Buffer only while nothing is listening yet (cold start before the renderer
+  // mounts). Once a listener is attached, deliver live and do NOT retain the
+  // path — otherwise it lingers and gets replayed to the next re-subscribe
+  // (e.g. a layout remount), re-opening a workspace the user never requested.
+  if (openWorkspaceListeners.size === 0) {
+    pendingOpenWorkspacePath = path;
+    return;
+  }
+  for (const listener of openWorkspaceListeners) {
+    listener(path);
+  }
+});
+
 contextBridge.exposeInMainWorld("desktopBridge", {
   getAppBranding: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_APP_BRANDING_CHANNEL);
@@ -105,6 +123,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ...(position === undefined ? {} : { position }),
     }),
   openExternal: (url: string) => ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL_CHANNEL, url),
+  getShellCommandStatus: () => ipcRenderer.invoke(IpcChannels.GET_SHELL_COMMAND_STATUS_CHANNEL),
+  installShellCommand: () => ipcRenderer.invoke(IpcChannels.INSTALL_SHELL_COMMAND_CHANNEL),
+  uninstallShellCommand: () => ipcRenderer.invoke(IpcChannels.UNINSTALL_SHELL_COMMAND_CHANNEL),
   onMenuAction: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, action: unknown) => {
       if (typeof action !== "string") return;
@@ -114,6 +135,17 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on(IpcChannels.MENU_ACTION_CHANNEL, wrappedListener);
     return () => {
       ipcRenderer.removeListener(IpcChannels.MENU_ACTION_CHANNEL, wrappedListener);
+    };
+  },
+  onOpenWorkspace: (listener) => {
+    openWorkspaceListeners.add(listener);
+    if (pendingOpenWorkspacePath !== null) {
+      const path = pendingOpenWorkspacePath;
+      pendingOpenWorkspacePath = null;
+      listener(path);
+    }
+    return () => {
+      openWorkspaceListeners.delete(listener);
     };
   },
   getWindowFullscreenState: () =>

@@ -1,5 +1,6 @@
 import { createClerkBridge } from "@clerk/electron";
 import { storage } from "@clerk/electron/storage";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -8,12 +9,19 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as DesktopObservability from "./DesktopObservability.ts";
+import { parseOpenWorkspacePathFromArgv } from "./projectPathArg.ts";
 
 declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
+
+const { logError: logClerkError } = DesktopObservability.makeComponentLogger("desktop-clerk");
 
 export class DesktopClerkBridgeInitializationError extends Schema.TaggedErrorClass<DesktopClerkBridgeInitializationError>()(
   "DesktopClerkBridgeInitializationError",
@@ -47,7 +55,12 @@ export class DesktopClerk extends Context.Service<
     readonly configure: Effect.Effect<
       void,
       never,
-      ElectronApp.ElectronApp | ElectronWindow.ElectronWindow | Scope.Scope
+      | ElectronApp.ElectronApp
+      | ElectronWindow.ElectronWindow
+      | DesktopWindow.DesktopWindow
+      | FileSystem.FileSystem
+      | Path.Path
+      | Scope.Scope
     >;
   }
 >()("@t3tools/desktop/app/DesktopClerk") {}
@@ -110,7 +123,13 @@ export const make = Effect.gen(function* () {
     configure: Effect.gen(function* () {
       const electronApp = yield* ElectronApp.ElectronApp;
       const electronWindow = yield* ElectronWindow.ElectronWindow;
-      const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
+      const context = yield* Effect.context<
+        | ElectronWindow.ElectronWindow
+        | DesktopWindow.DesktopWindow
+        | FileSystem.FileSystem
+        | Path.Path
+      >();
       const runPromise = Effect.runPromiseWith(context);
 
       if (!(yield* electronApp.requestSingleInstanceLock)) {
@@ -118,16 +137,30 @@ export const make = Effect.gen(function* () {
         return yield* Effect.interrupt;
       }
 
-      yield* electronApp.on("second-instance", () => {
-        void runPromise(
-          Effect.gen(function* () {
-            const mainWindow = yield* electronWindow.currentMainOrFirst;
-            if (Option.isSome(mainWindow)) {
-              yield* electronWindow.reveal(mainWindow.value);
-            }
-          }),
-        );
-      });
+      yield* electronApp.on(
+        "second-instance",
+        (_event: unknown, commandLine: string[], workingDirectory: string) => {
+          void runPromise(
+            Effect.gen(function* () {
+              const mainWindow = yield* electronWindow.currentMainOrFirst;
+              if (Option.isSome(mainWindow)) {
+                yield* electronWindow.reveal(mainWindow.value);
+              }
+
+              const openPath = yield* parseOpenWorkspacePathFromArgv(commandLine, workingDirectory);
+              if (openPath !== null) {
+                yield* desktopWindow.dispatchOpenWorkspace(openPath);
+              }
+            }).pipe(
+              Effect.catchCause((cause) =>
+                logClerkError("second-instance handling failed", {
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            ),
+          );
+        },
+      );
     }).pipe(Effect.withSpan("desktop.clerk.configure")),
   });
 });

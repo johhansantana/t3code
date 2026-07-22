@@ -271,6 +271,21 @@ export const DesktopUpdateCheckResultSchema = Schema.Struct({
   state: DesktopUpdateStateSchema,
 });
 
+export const DesktopShellCommandStatusSchema = Schema.Struct({
+  supported: Schema.Boolean,
+  installed: Schema.Boolean,
+  path: Schema.NullOr(Schema.String),
+  onPath: Schema.Boolean,
+});
+export type DesktopShellCommandStatus = typeof DesktopShellCommandStatusSchema.Type;
+
+export const DesktopShellCommandActionResultSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  status: DesktopShellCommandStatusSchema,
+  error: Schema.optionalKey(Schema.String),
+});
+export type DesktopShellCommandActionResult = typeof DesktopShellCommandActionResultSchema.Type;
+
 // Stable id for the Windows-native primary backend. Desktop side wraps
 // this with a brand inside DesktopBackendManager; web side keeps it as
 // a plain string so the env-runtime can compare against it without
@@ -1006,6 +1021,10 @@ export interface DesktopBridge {
   ) => Promise<T | null>;
   openExternal: (url: string) => Promise<boolean>;
   onMenuAction: (listener: (action: string) => void) => () => void;
+  onOpenWorkspace: (listener: (path: string) => void) => () => void;
+  getShellCommandStatus: () => Promise<DesktopShellCommandStatus>;
+  installShellCommand: () => Promise<DesktopShellCommandActionResult>;
+  uninstallShellCommand: () => Promise<DesktopShellCommandActionResult>;
   getWindowFullscreenState: () => boolean;
   onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void) => () => void;
   getUpdateState: () => Promise<DesktopUpdateState>;

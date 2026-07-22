@@ -4,6 +4,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { isElectron } from "../env";
+import { useDesktopOpenWorkspace } from "../hooks/useDesktopOpenWorkspace";
 import { getLocalStorageItem } from "../hooks/useLocalStorage";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import { cn, isMacPlatform } from "../lib/utils";
@@ -98,6 +99,17 @@ function SidebarControl() {
   );
 }
 
+/**
+ * Renders nothing; exists only to host {@link useDesktopOpenWorkspace} in its own
+ * render scope. The hook subscribes to projects/providers/primary-environment
+ * state, so keeping it out of {@link AppSidebarLayout} keeps those frequent
+ * updates from re-rendering the entire sidebar tree.
+ */
+function DesktopOpenWorkspaceListener() {
+  useDesktopOpenWorkspace();
+  return null;
+}
+
 export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const sidebarV2Enabled = useClientSettings((settings) => settings.sidebarV2Enabled);
@@ -183,6 +195,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
       </Sidebar>
       {children}
       <SidebarControl />
+      <DesktopOpenWorkspaceListener />
     </SidebarProvider>
   );
 }

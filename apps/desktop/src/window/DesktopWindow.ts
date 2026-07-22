@@ -15,7 +15,11 @@ import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { MENU_ACTION_CHANNEL, WINDOW_FULLSCREEN_STATE_CHANNEL } from "../ipc/channels.ts";
+import {
+  MENU_ACTION_CHANNEL,
+  OPEN_WORKSPACE_CHANNEL,
+  WINDOW_FULLSCREEN_STATE_CHANNEL,
+} from "../ipc/channels.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 
@@ -80,6 +84,7 @@ export class DesktopWindow extends Context.Service<
     readonly handleBackendNotReady: Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
     readonly dispatchMenuAction: (action: string) => Effect.Effect<void, DesktopWindowError>;
+    readonly dispatchOpenWorkspace: (path: string) => Effect.Effect<void, DesktopWindowError>;
     readonly syncAppearance: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/window/DesktopWindow") {}
@@ -252,6 +257,8 @@ export const make = Effect.gen(function* () {
   // createMainIfBackendReady, which gates the post-readiness window
   // open in development and the macOS "activate without windows" path.
   const backendReadyRef = yield* Ref.make(false);
+  // Folder path requested via `--t3-open-path` before the main window can receive IPC.
+  const pendingOpenWorkspacePathRef = yield* Ref.make<Option.Option<string>>(Option.none());
   // The transient "Connecting to WSL" splash window, tracked separately so it
   // is never mistaken for the real main window.
   const splashWindowRef = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
@@ -727,6 +734,40 @@ export const make = Effect.gen(function* () {
     Effect.withSpan("desktop.window.showConnectingSplash"),
   );
 
+  const sendOpenWorkspacePath = (targetWindow: Electron.BrowserWindow, path: string) => {
+    if (targetWindow.isDestroyed()) return;
+    targetWindow.webContents.send(OPEN_WORKSPACE_CHANNEL, path);
+    void runPromise(electronWindow.reveal(targetWindow));
+  };
+
+  const dispatchOpenWorkspaceToWindow = Effect.fn("desktop.window.dispatchOpenWorkspaceToWindow")(
+    function* (path: string) {
+      const existingWindow = yield* focusedMainWindow;
+      if (Option.isNone(existingWindow) && !(yield* Ref.get(backendReadyRef))) {
+        yield* Ref.set(pendingOpenWorkspacePathRef, Option.some(path));
+        return;
+      }
+      const targetWindow = Option.isSome(existingWindow) ? existingWindow.value : yield* ensureMain;
+
+      if (targetWindow.webContents.isLoadingMainFrame()) {
+        targetWindow.webContents.once("did-finish-load", () => {
+          sendOpenWorkspacePath(targetWindow, path);
+        });
+        return;
+      }
+
+      sendOpenWorkspacePath(targetWindow, path);
+    },
+  );
+
+  const flushPendingOpenWorkspace = Effect.gen(function* () {
+    const pendingPath = yield* Ref.getAndSet(pendingOpenWorkspacePathRef, Option.none());
+    if (Option.isNone(pendingPath)) {
+      return;
+    }
+    yield* dispatchOpenWorkspaceToWindow(pendingPath.value);
+  });
+
   return DesktopWindow.of({
     createMain,
     ensureMain,
@@ -758,6 +799,7 @@ export const make = Effect.gen(function* () {
       yield* Ref.set(backendReadyRef, true);
       yield* logWindowInfo("backend ready", { source: "http", url: httpBaseUrl.href });
       yield* createMainIfBackendReady;
+      yield* flushPendingOpenWorkspace;
     }),
     handleBackendNotReady: Ref.set(backendReadyRef, false).pipe(
       Effect.withSpan("desktop.window.handleBackendNotReady"),
@@ -785,6 +827,10 @@ export const make = Effect.gen(function* () {
       }
 
       send();
+    }),
+    dispatchOpenWorkspace: Effect.fn("desktop.window.dispatchOpenWorkspace")(function* (path) {
+      yield* Effect.annotateCurrentSpan({ path });
+      yield* dispatchOpenWorkspaceToWindow(path);
     }),
     syncAppearance: Effect.gen(function* () {
       const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
